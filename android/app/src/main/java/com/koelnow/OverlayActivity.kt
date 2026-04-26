@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -17,12 +20,10 @@ import expo.modules.ReactActivityDelegateWrapper
 /**
  * Translucent ReactActivity that hosts the overlay UI.
  *
- * Responsibilities beyond hosting RN:
- *   - shows over the lock screen
- *   - loads the Moonshine model (lazily, via [TranscriberManager])
- *   - handles RECORD_AUDIO runtime permission
- *   - lets [KoelBridgeModule.startListening] kick off transcription via
- *     [startListeningInternal], so the JS side has a clean async API.
+ * Whisper is now the default STT engine and is driven from JS via
+ * whisper.rn. Moonshine remains wired through KoelBridge.startListening()
+ * for future A/B testing, but we deliberately do not auto-start it here
+ * because that would compete for the microphone with Whisper.
  */
 class OverlayActivity : ReactActivity() {
 
@@ -30,6 +31,8 @@ class OverlayActivity : ReactActivity() {
   private var pendingStartAfterPermission = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    Log.d(TAG, "onCreate")
+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
       setShowWhenLocked(true)
       setTurnScreenOn(true)
@@ -45,6 +48,7 @@ class OverlayActivity : ReactActivity() {
     micPermissionLauncher = registerForActivityResult(
       ActivityResultContracts.RequestPermission()
     ) { granted ->
+      Log.d(TAG, "Mic permission result: granted=$granted, pendingStart=$pendingStartAfterPermission")
       if (granted) {
         TranscriberManager.onMicPermissionGranted()
         if (pendingStartAfterPermission) {
@@ -53,18 +57,30 @@ class OverlayActivity : ReactActivity() {
         }
       } else {
         pendingStartAfterPermission = false
+        TranscriberManager.markPermissionDenied()
       }
     }
 
     super.onCreate(null)
 
+    // Keep Moonshine warm for later engine switching, but do not start it.
     TranscriberManager.ensureLoaded(this)
-    if (hasMicPermission()) {
-      TranscriberManager.onMicPermissionGranted()
-    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    // onStop only fires when the overlay is no longer visible at all
+    // (Home, recents, or another fullscreen app on top). The translucent
+    // permission dialog does NOT trigger onStop, so this is the right
+    // place to release the mic for "user navigated away without
+    // dismissing" cases.
+    if (isFinishing) return
+    Log.d(TAG, "onStop: releasing mic (overlay no longer visible)")
+    TranscriberManager.stop()
   }
 
   override fun onDestroy() {
+    Log.d(TAG, "onDestroy")
     TranscriberManager.stop()
     super.onDestroy()
   }
@@ -77,23 +93,33 @@ class OverlayActivity : ReactActivity() {
   }
 
   /**
-   * Called from [KoelBridgeModule.startListening]. Returns true if we
-   * actually started listening; false if we had to ask for mic permission
-   * (in which case listening will start once the user grants it).
+   * Kicks off transcription. Called automatically on overlay open and
+   * whenever the JS side asks (e.g. if the user taps a retry button).
    */
-  fun startListeningInternal(): Boolean {
+  fun autoStart() {
+    Log.d(TAG, "autoStart, hasMic=${hasMicPermission()}")
     TranscriberManager.ensureLoaded(this)
-    return if (hasMicPermission()) {
+    if (hasMicPermission()) {
       TranscriberManager.onMicPermissionGranted()
       TranscriberManager.start()
-    } else {
-      pendingStartAfterPermission = true
+      return
+    }
+
+    pendingStartAfterPermission = true
+    val showRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+      this, Manifest.permission.RECORD_AUDIO
+    )
+    Log.d(TAG, "Requesting mic permission, showRationale=$showRationale")
+    try {
       micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-      false
+    } catch (t: Throwable) {
+      Log.e(TAG, "Permission launcher failed", t)
+      pendingStartAfterPermission = false
+      TranscriberManager.markPermissionDenied()
     }
   }
 
-  private fun hasMicPermission(): Boolean =
+  fun hasMicPermission(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
       PackageManager.PERMISSION_GRANTED
 
@@ -109,5 +135,9 @@ class OverlayActivity : ReactActivity() {
         fabricEnabled
       ) {}
     )
+  }
+
+  companion object {
+    private const val TAG = "OverlayActivity"
   }
 }

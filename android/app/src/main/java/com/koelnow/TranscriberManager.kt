@@ -4,24 +4,51 @@ import ai.moonshine.voice.JNI
 import ai.moonshine.voice.MicTranscriber
 import ai.moonshine.voice.TranscriptEvent
 import ai.moonshine.voice.TranscriptEventListener
+import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Singleton wrapper around [MicTranscriber]. Keeps the loaded model
+ * Singleton wrapper around [MicTranscriber]. Keeps the loaded ONNX model
  * resident across overlay invocations so subsequent launches don't pay
- * the model-load cost again.
+ * the model-load cost again, but explicitly tears down the microphone
+ * AudioRecord every time we stop so the privacy indicator only shows
+ * while the overlay is actively listening.
  *
- * Thread-safety: calls into MicTranscriber go on the caller's thread (we
- * call from the UI thread). Listeners are invoked from whatever thread
- * the library uses internally; the bridge module forwards them onto JS
- * via the React event emitter.
+ * The Moonshine library's public API only exposes start()/stop() that
+ * toggle a boolean; the actual mic capture thread is started once and
+ * runs until process death. To get clean lifecycle behaviour we drive
+ * the private internals via reflection:
+ *
+ *   - private void MicTranscriber.startProcessing()
+ *       spawns a MicCaptureProcessor thread (opens AudioRecord) and an
+ *       audio-processing thread.
+ *   - private MicCaptureProcessor MicTranscriber.micCaptureProcessor
+ *       used as the Thread target so we can find & interrupt it.
+ *   - private boolean MicTranscriber.isMicCaptureLoopStarted
+ *       guards startMicCaptureLoop; we reset it after teardown.
+ *
+ * On the audio side, MicCaptureProcessor.run() correctly responds to
+ * Thread.interrupt(): once the blocking AudioRecord.read() returns
+ * (within ~16ms), it falls out of the loop and calls audioRecord.stop()
+ * + audioRecord.release(), which is what makes the system mic indicator
+ * disappear.
+ *
+ * We deliberately never call MicTranscriber.onMicPermissionGranted()
+ * (which would auto-fire an internal CompletableFuture chain that calls
+ * startProcessing the moment the model is loaded, racing with our
+ * controlled lifecycle). The OS-level RECORD_AUDIO grant is sufficient
+ * for the AudioRecord constructor to succeed.
  */
 object TranscriberManager {
 
-  enum class State { UNLOADED, LOADING, READY, LISTENING, ERROR }
+  private const val TAG = "TranscriberManager"
+  private const val MIC_LOOP_INNER_CLASS = "ai.moonshine.voice.MicTranscriber\$1"
 
-  /** Public listener type so other parts of the app can subscribe. */
+  enum class State { UNLOADED, LOADING, READY, LISTENING, ERROR, NEEDS_PERMISSION }
+
   fun interface Listener {
     fun onUpdate(update: Update)
   }
@@ -36,12 +63,18 @@ object TranscriberManager {
   @Volatile var state: State = State.UNLOADED
     private set
 
-  /** The most recent partial line of transcription. */
   @Volatile var currentPartial: String = ""
     private set
 
   private var transcriber: MicTranscriber? = null
   private val listeners = CopyOnWriteArrayList<Listener>()
+  private val lock = Any()
+
+  // Cached reflection handles. Looked up once on first load.
+  private var startProcessingMethod: Method? = null
+  private var micCaptureProcessorField: Field? = null
+  private var isMicCaptureLoopStartedField: Field? = null
+  private var threadTargetField: Field? = null
 
   fun addListener(l: Listener) {
     listeners.add(l)
@@ -53,77 +86,197 @@ object TranscriberManager {
 
   /**
    * Loads the Moonshine model from APK assets if not already loaded.
-   * Idempotent; safe to call from every overlay invocation.
-   *
-   * @param activity the host activity. Required by Moonshine to register
-   *                 lifecycle / permission callbacks. ReactActivity is an
-   *                 AppCompatActivity, so passing the OverlayActivity
-   *                 works.
+   * Idempotent and synchronous: callers should expect a brief block on
+   * first call (model file IO + ONNX init).
    */
   fun ensureLoaded(activity: AppCompatActivity) {
-    if (transcriber != null && state != State.UNLOADED && state != State.ERROR) {
-      return
-    }
-
-    setState(State.LOADING)
-    try {
-      val t = MicTranscriber()
-      t.addListener { event ->
-        event.accept(object : TranscriptEventListener {
-          override fun onLineTextChanged(e: TranscriptEvent.LineTextChanged) {
-            val text = e.line.text ?: ""
-            currentPartial = text
-            emit(Update.Partial(text))
-          }
-
-          override fun onLineCompleted(e: TranscriptEvent.LineCompleted) {
-            val text = e.line.text ?: ""
-            currentPartial = ""
-            emit(Update.LineCompleted(text))
-          }
-        })
+    synchronized(lock) {
+      val s = state
+      if (transcriber != null && (s == State.READY || s == State.LISTENING || s == State.LOADING)) {
+        Log.d(TAG, "ensureLoaded: already in state $s, skipping")
+        return
       }
-      t.loadFromAssets(activity, "base-en", JNI.MOONSHINE_MODEL_ARCH_BASE)
-      transcriber = t
-      setState(State.READY)
-    } catch (t: Throwable) {
-      setState(State.ERROR)
-      emit(Update.Error(t.message ?: "Unknown error loading transcriber"))
-      transcriber = null
+
+      Log.d(TAG, "ensureLoaded: starting model load")
+      setState(State.LOADING)
+      try {
+        val t = MicTranscriber()
+        t.addListener { event ->
+          event.accept(object : TranscriptEventListener() {
+            override fun onLineTextChanged(e: TranscriptEvent.LineTextChanged) {
+              val text = e.line.text ?: ""
+              currentPartial = text
+              emit(Update.Partial(text))
+            }
+
+            override fun onLineCompleted(e: TranscriptEvent.LineCompleted) {
+              val text = e.line.text ?: ""
+              currentPartial = ""
+              emit(Update.LineCompleted(text))
+            }
+          })
+        }
+        t.loadFromAssets(activity, "base-en", JNI.MOONSHINE_MODEL_ARCH_BASE)
+        cacheReflection()
+        transcriber = t
+        Log.d(TAG, "ensureLoaded: model loaded")
+        setState(State.READY)
+      } catch (err: Throwable) {
+        Log.e(TAG, "ensureLoaded: failed", err)
+        setState(State.ERROR)
+        emit(Update.Error(err.message ?: "Unknown error loading transcriber"))
+        transcriber = null
+      }
     }
   }
 
+  /**
+   * Called when the OS-level RECORD_AUDIO permission has been granted.
+   * We do NOT forward to MicTranscriber.onMicPermissionGranted() on
+   * purpose - see the class kdoc.
+   */
   fun onMicPermissionGranted() {
-    transcriber?.onMicPermissionGranted()
+    Log.d(TAG, "onMicPermissionGranted (OS-level)")
+    if (state == State.NEEDS_PERMISSION) setState(State.READY)
+  }
+
+  fun markPermissionDenied() {
+    Log.d(TAG, "markPermissionDenied")
+    setState(State.NEEDS_PERMISSION)
   }
 
   fun start(): Boolean {
-    val t = transcriber ?: return false
-    return try {
-      t.start()
-      setState(State.LISTENING)
-      true
-    } catch (e: Throwable) {
-      setState(State.ERROR)
-      emit(Update.Error(e.message ?: "Failed to start transcriber"))
-      false
+    synchronized(lock) {
+      val t = transcriber
+      if (t == null) {
+        Log.w(TAG, "start: transcriber is null")
+        return false
+      }
+      return try {
+        Log.d(TAG, "start: ensuring mic capture loops are running")
+        ensureMicCaptureLoopsRunning(t)
+        Log.d(TAG, "start: calling MicTranscriber.start()")
+        t.start()
+        setState(State.LISTENING)
+        true
+      } catch (e: Throwable) {
+        Log.e(TAG, "start: failed", e)
+        setState(State.ERROR)
+        emit(Update.Error(e.message ?: "Failed to start transcriber"))
+        false
+      }
     }
   }
 
   fun stop() {
-    val t = transcriber ?: return
-    try {
-      t.stop()
-    } catch (_: Throwable) {
-      // best-effort
+    synchronized(lock) {
+      val t = transcriber ?: return
+      try {
+        Log.d(TAG, "stop: MicTranscriber.stop()")
+        t.stop()
+      } catch (_: Throwable) {
+        // best-effort
+      }
+      // Aggressively tear down the mic capture so the system mic
+      // indicator turns off and the AudioRecord is released.
+      teardownMicCaptureLoops(t)
+      if (state == State.LISTENING) setState(State.READY)
     }
-    if (state == State.LISTENING) setState(State.READY)
   }
 
   fun isListening(): Boolean = state == State.LISTENING
 
+  // ---------------------------------------------------------------------
+  // Reflection plumbing
+  // ---------------------------------------------------------------------
+
+  private fun cacheReflection() {
+    if (startProcessingMethod != null) return
+    try {
+      val cls = MicTranscriber::class.java
+      startProcessingMethod = cls.getDeclaredMethod("startProcessing").apply { isAccessible = true }
+      micCaptureProcessorField = cls.getDeclaredField("micCaptureProcessor").apply { isAccessible = true }
+      isMicCaptureLoopStartedField = cls.getDeclaredField("isMicCaptureLoopStarted").apply { isAccessible = true }
+      threadTargetField = Thread::class.java.getDeclaredField("target").apply { isAccessible = true }
+      Log.d(TAG, "cacheReflection: ok")
+    } catch (e: Throwable) {
+      Log.e(TAG, "cacheReflection: failed - mic teardown will be best-effort", e)
+    }
+  }
+
+  private fun ensureMicCaptureLoopsRunning(t: MicTranscriber) {
+    val flagField = isMicCaptureLoopStartedField
+    val startMethod = startProcessingMethod
+    if (flagField == null || startMethod == null) {
+      Log.w(TAG, "ensureMicCaptureLoopsRunning: reflection unavailable, skipping")
+      return
+    }
+    val started = try { flagField.getBoolean(t) } catch (_: Throwable) { false }
+    if (started) {
+      Log.d(TAG, "ensureMicCaptureLoopsRunning: already started, skipping")
+      return
+    }
+    try {
+      startMethod.invoke(t)
+      Log.d(TAG, "ensureMicCaptureLoopsRunning: invoked startProcessing()")
+    } catch (e: Throwable) {
+      Log.e(TAG, "ensureMicCaptureLoopsRunning: startProcessing() failed", e)
+    }
+  }
+
+  private fun teardownMicCaptureLoops(t: MicTranscriber) {
+    val targetField = threadTargetField
+    val procField = micCaptureProcessorField
+    val flagField = isMicCaptureLoopStartedField
+    if (targetField == null || procField == null || flagField == null) {
+      Log.w(TAG, "teardownMicCaptureLoops: reflection unavailable, mic may stay live")
+      return
+    }
+
+    val processor = try { procField.get(t) } catch (_: Throwable) { null }
+    val allThreads = Thread.getAllStackTraces().keys
+
+    var interrupted = 0
+    for (thread in allThreads) {
+      val target = try { targetField.get(thread) } catch (_: Throwable) { null } ?: continue
+
+      val isMicCapture = processor != null && target === processor
+      val isAudioProcessing = target.javaClass.name == MIC_LOOP_INNER_CLASS &&
+        outerInstance(target) === t
+
+      if (isMicCapture || isAudioProcessing) {
+        try {
+          Log.d(TAG, "teardownMicCaptureLoops: interrupting ${thread.name} (capture=$isMicCapture, processing=$isAudioProcessing)")
+          thread.interrupt()
+          interrupted++
+        } catch (_: Throwable) {
+          // ignore
+        }
+      }
+    }
+    Log.d(TAG, "teardownMicCaptureLoops: interrupted $interrupted thread(s)")
+
+    // Reset the guard flag and clear the captured processor reference so
+    // the next start() can spin up a fresh AudioRecord cleanly.
+    try { flagField.setBoolean(t, false) } catch (_: Throwable) {}
+    try { procField.set(t, null) } catch (_: Throwable) {}
+  }
+
+  private fun outerInstance(target: Any): Any? = try {
+    val f = target.javaClass.getDeclaredField("this\$0")
+    f.isAccessible = true
+    f.get(target)
+  } catch (_: Throwable) {
+    null
+  }
+
+  // ---------------------------------------------------------------------
+  // Listener fan-out
+  // ---------------------------------------------------------------------
+
   private fun setState(newState: State) {
     state = newState
+    Log.d(TAG, "state -> $newState")
     emit(Update.StateChanged(newState))
   }
 
@@ -132,7 +285,6 @@ object TranscriberManager {
       try {
         l.onUpdate(update)
       } catch (_: Throwable) {
-        // never let a listener crash the manager
       }
     }
   }
