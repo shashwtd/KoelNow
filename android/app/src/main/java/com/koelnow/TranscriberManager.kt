@@ -116,7 +116,11 @@ object TranscriberManager {
             }
           })
         }
-        t.loadFromAssets(activity, "base-en", JNI.MOONSHINE_MODEL_ARCH_BASE)
+        t.loadFromAssets(
+          activity,
+          "medium-streaming-en",
+          JNI.MOONSHINE_MODEL_ARCH_MEDIUM_STREAMING
+        )
         cacheReflection()
         transcriber = t
         Log.d(TAG, "ensureLoaded: model loaded")

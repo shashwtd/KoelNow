@@ -20,10 +20,8 @@ import expo.modules.ReactActivityDelegateWrapper
 /**
  * Translucent ReactActivity that hosts the overlay UI.
  *
- * Whisper is now the default STT engine and is driven from JS via
- * whisper.rn. Moonshine remains wired through KoelBridge.startListening()
- * for future A/B testing, but we deliberately do not auto-start it here
- * because that would compete for the microphone with Whisper.
+ * Moonshine is the active STT engine. The JS side observes native
+ * transcription events through KoelBridge and controls start/stop.
  */
 class OverlayActivity : ReactActivity() {
 

@@ -32,9 +32,18 @@ yarn-error.*
 # local env files
 .env*.local
 .env
+.claude/settings.local.json
 
 # typescript
 *.tsbuildinfo
 
 #logs
 build.log
+*.log
+
+# Android / Gradle build outputs
+android/.cxx/
+android/build/
+android/app/build/
+*.apk
+*.aab

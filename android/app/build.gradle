@@ -132,7 +132,7 @@ android {
     }
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
-        noCompress += ['ort', 'bin']
+        noCompress += ['ort', 'bin', 'json']
     }
 }
 
@@ -158,7 +158,8 @@ android {
 
 dependencies {
     // Moonshine on-device speech-to-text. Includes mic capture, VAD and
-    // ONNX inference. Model assets live under app/src/main/assets/base-en/.
+    // ONNX inference. Model assets live under
+    // app/src/main/assets/medium-streaming-en/.
     implementation("ai.moonshine:moonshine-voice:0.0.59")
 
     // The version of react-native is set by the React Native Gradle Plugin
