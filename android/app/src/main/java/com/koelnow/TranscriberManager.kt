@@ -4,11 +4,13 @@ import ai.moonshine.voice.JNI
 import ai.moonshine.voice.MicTranscriber
 import ai.moonshine.voice.TranscriptEvent
 import ai.moonshine.voice.TranscriptEventListener
+import android.content.Context
 import android.util.Log
-import androidx.appcompat.app.AppCompatActivity
+import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 /**
  * Singleton wrapper around [MicTranscriber]. Keeps the loaded ONNX model
@@ -46,6 +48,8 @@ object TranscriberManager {
 
   private const val TAG = "TranscriberManager"
   private const val MIC_LOOP_INNER_CLASS = "ai.moonshine.voice.MicTranscriber\$1"
+  private const val MODEL_ASSET_DIR = "medium-streaming-en"
+  private const val MODEL_ARCH = JNI.MOONSHINE_MODEL_ARCH_MEDIUM_STREAMING
 
   enum class State { UNLOADED, LOADING, READY, LISTENING, ERROR, NEEDS_PERMISSION }
 
@@ -75,6 +79,7 @@ object TranscriberManager {
   private var micCaptureProcessorField: Field? = null
   private var isMicCaptureLoopStartedField: Field? = null
   private var threadTargetField: Field? = null
+  private val loadExecutor = Executors.newSingleThreadExecutor()
 
   fun addListener(l: Listener) {
     listeners.add(l)
@@ -89,7 +94,7 @@ object TranscriberManager {
    * Idempotent and synchronous: callers should expect a brief block on
    * first call (model file IO + ONNX init).
    */
-  fun ensureLoaded(activity: AppCompatActivity) {
+  fun ensureLoaded(context: Context) {
     synchronized(lock) {
       val s = state
       if (transcriber != null && (s == State.READY || s == State.LISTENING || s == State.LOADING)) {
@@ -98,6 +103,7 @@ object TranscriberManager {
       }
 
       Log.d(TAG, "ensureLoaded: starting model load")
+      OverlayLatencyTracker.mark("model_load_begin")
       setState(State.LOADING)
       try {
         val t = MicTranscriber()
@@ -116,14 +122,12 @@ object TranscriberManager {
             }
           })
         }
-        t.loadFromAssets(
-          activity,
-          "medium-streaming-en",
-          JNI.MOONSHINE_MODEL_ARCH_MEDIUM_STREAMING
-        )
+        val modelDir = mirrorModelAssetsToFiles(context)
+        t.loadFromFiles(modelDir.absolutePath, MODEL_ARCH)
         cacheReflection()
         transcriber = t
         Log.d(TAG, "ensureLoaded: model loaded")
+        OverlayLatencyTracker.mark("model_load_ready")
         setState(State.READY)
       } catch (err: Throwable) {
         Log.e(TAG, "ensureLoaded: failed", err)
@@ -131,6 +135,19 @@ object TranscriberManager {
         emit(Update.Error(err.message ?: "Unknown error loading transcriber"))
         transcriber = null
       }
+    }
+  }
+
+  fun ensureLoadedAsync(context: Context) {
+    val appContext = context.applicationContext
+    val s = state
+    if (transcriber != null && (s == State.READY || s == State.LISTENING || s == State.LOADING)) {
+      Log.d(TAG, "ensureLoadedAsync: already in state $s, skipping")
+      return
+    }
+
+    loadExecutor.execute {
+      ensureLoaded(appContext)
     }
   }
 
@@ -272,6 +289,39 @@ object TranscriberManager {
     f.get(target)
   } catch (_: Throwable) {
     null
+  }
+
+  private fun mirrorModelAssetsToFiles(context: Context): File {
+    val assetNames = context.assets.list(MODEL_ASSET_DIR)
+      ?: throw IllegalStateException("Moonshine assets missing: $MODEL_ASSET_DIR")
+
+    if (assetNames.isEmpty()) {
+      throw IllegalStateException("Moonshine asset directory is empty: $MODEL_ASSET_DIR")
+    }
+
+    val outDir = File(context.filesDir, "moonshine-models/$MODEL_ASSET_DIR")
+    if (!outDir.exists() && !outDir.mkdirs()) {
+      throw IllegalStateException("Failed to create model cache dir: ${outDir.absolutePath}")
+    }
+
+    val alreadyCopied = assetNames.all { name ->
+      val f = File(outDir, name)
+      f.isFile && f.length() > 0L
+    }
+    if (alreadyCopied) {
+      Log.d(TAG, "mirrorModelAssetsToFiles: using cached model at ${outDir.absolutePath}")
+      return outDir
+    }
+
+    Log.d(TAG, "mirrorModelAssetsToFiles: copying $MODEL_ASSET_DIR assets to ${outDir.absolutePath}")
+    for (name in assetNames) {
+      context.assets.open("$MODEL_ASSET_DIR/$name").use { input ->
+        File(outDir, name).outputStream().use { output ->
+          input.copyTo(output)
+        }
+      }
+    }
+    return outDir
   }
 
   // ---------------------------------------------------------------------

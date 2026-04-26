@@ -3,6 +3,15 @@ apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
+def env = new Properties()
+def envFile = new File(projectRoot, ".env")
+if (envFile.exists()) {
+    envFile.withInputStream { env.load(it) }
+}
+def grokApiKey = env.getProperty("EXPO_PUBLIC_GROK_API_KEY") ?: System.getenv("EXPO_PUBLIC_GROK_API_KEY") ?: ""
+def grokApiKeyEscaped = grokApiKey
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -99,6 +108,7 @@ android {
         versionName "1.0"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        buildConfigField "String", "GROK_API_KEY", "\"${grokApiKeyEscaped}\""
     }
     signingConfigs {
         debug {

@@ -1,7 +1,5 @@
 package com.koelnow
 
-import android.content.Intent
-import android.provider.AlarmClock
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -129,43 +127,34 @@ class KoelBridgeModule(reactContext: ReactApplicationContext) :
     days: ReadableArray?,
     promise: Promise
   ) {
-    try {
-      val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        putExtra(AlarmClock.EXTRA_HOUR, hour)
-        putExtra(AlarmClock.EXTRA_MINUTES, minute)
-        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-        if (!label.isNullOrBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
-        if (days != null && days.size() > 0) {
-          val mapped = ArrayList<Int>(days.size())
-          for (i in 0 until days.size()) {
-            mapToCalendarDay(days.getString(i))?.let { mapped.add(it) }
-          }
-          if (mapped.isNotEmpty()) {
-            putExtra(AlarmClock.EXTRA_DAYS, mapped)
+    val result = ClockActions.setAlarm(
+      context = reactApplicationContext,
+      hour = hour,
+      minute = minute,
+      label = label,
+      days = days?.let { readableArray ->
+        buildList {
+          for (i in 0 until readableArray.size()) {
+            val value = readableArray.getString(i)?.trim().orEmpty()
+            if (value.isNotEmpty()) add(value)
           }
         }
       }
-      reactApplicationContext.startActivity(intent)
+    )
+    if (result.ok) {
       promise.resolve(true)
-    } catch (e: Throwable) {
-      promise.reject("E_ALARM", e.message ?: "Failed to set alarm", e)
+    } else {
+      promise.reject("E_ALARM", result.error ?: "Failed to set alarm")
     }
   }
 
   @ReactMethod
   fun setTimer(seconds: Int, label: String?, promise: Promise) {
-    try {
-      val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-        if (!label.isNullOrBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
-      }
-      reactApplicationContext.startActivity(intent)
+    val result = ClockActions.setTimer(reactApplicationContext, seconds, label)
+    if (result.ok) {
       promise.resolve(true)
-    } catch (e: Throwable) {
-      promise.reject("E_TIMER", e.message ?: "Failed to set timer", e)
+    } else {
+      promise.reject("E_TIMER", result.error ?: "Failed to set timer")
     }
   }
 
@@ -180,44 +169,22 @@ class KoelBridgeModule(reactContext: ReactApplicationContext) :
    */
   @ReactMethod
   fun setReminder(hour: Int, minute: Int, title: String, promise: Promise) {
-    try {
-      val label = if (title.isNotBlank()) "Reminder: $title" else "Reminder"
-      val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        putExtra(AlarmClock.EXTRA_HOUR, hour)
-        putExtra(AlarmClock.EXTRA_MINUTES, minute)
-        putExtra(AlarmClock.EXTRA_MESSAGE, label)
-        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-      }
-      reactApplicationContext.startActivity(intent)
+    val result = ClockActions.setReminder(reactApplicationContext, hour, minute, title)
+    if (result.ok) {
       promise.resolve(true)
-    } catch (e: Throwable) {
-      promise.reject("E_REMINDER", e.message ?: "Failed to set reminder", e)
+    } else {
+      promise.reject("E_REMINDER", result.error ?: "Failed to set reminder")
     }
   }
 
   @ReactMethod
   fun openClockApp(promise: Promise) {
-    try {
-      val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      reactApplicationContext.startActivity(intent)
+    val result = ClockActions.openClockApp(reactApplicationContext)
+    if (result.ok) {
       promise.resolve(true)
-    } catch (e: Throwable) {
-      promise.reject("E_OPEN_CLOCK", e.message ?: "Failed to open clock", e)
+    } else {
+      promise.reject("E_OPEN_CLOCK", result.error ?: "Failed to open clock")
     }
-  }
-
-  private fun mapToCalendarDay(s: String?): Int? = when (s?.trim()?.uppercase()) {
-    "SUN", "SUNDAY" -> java.util.Calendar.SUNDAY
-    "MON", "MONDAY" -> java.util.Calendar.MONDAY
-    "TUE", "TUESDAY" -> java.util.Calendar.TUESDAY
-    "WED", "WEDNESDAY" -> java.util.Calendar.WEDNESDAY
-    "THU", "THURSDAY" -> java.util.Calendar.THURSDAY
-    "FRI", "FRIDAY" -> java.util.Calendar.FRIDAY
-    "SAT", "SATURDAY" -> java.util.Calendar.SATURDAY
-    else -> null
   }
 
   // Required for NativeEventEmitter to compile cleanly.

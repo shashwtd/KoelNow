@@ -11,10 +11,10 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
 /**
- * Foreground service that keeps the app process (and therefore the React
- * Native runtime) alive in the background. Without this, Android can kill
- * the process to reclaim memory, and the first long-press of the side
- * button after a kill suffers a cold-start delay.
+ * Foreground service that keeps the app process alive and preloads the
+ * Moonshine model in the background. Without this, Android can kill the
+ * process to reclaim memory, and the first long-press of the side button
+ * after a kill suffers a cold-start delay.
  *
  * On Android 14+ (API 34) we declare foregroundServiceType=specialUse in
  * the manifest and pass the matching constant to startForeground. The
@@ -26,6 +26,7 @@ class WarmService : Service() {
     super.onCreate()
     ensureChannel()
     startInForeground()
+    TranscriberManager.ensureLoadedAsync(applicationContext)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

@@ -9,10 +9,9 @@ import android.util.Log
 /**
  * The actual session that runs when the user long-presses the side button.
  *
- * Strategy: instead of rendering inside the session's own window (which is
- * awkward for React Native), we immediately launch [OverlayActivity] via
- * [startAssistantActivity] and hide ourselves. The activity is a
- * translucent ReactActivity hosting our overlay UI.
+ * Strategy: instead of rendering inside the session's own window, we
+ * immediately launch [OverlayActivity] via [startAssistantActivity] and
+ * hide ourselves. The activity is a translucent native overlay.
  *
  * Using [startAssistantActivity] (rather than a regular startActivity) is
  * important: it grants the activity permission to draw over the keyguard
@@ -23,6 +22,7 @@ class KoelInteractionSession(context: Context) : VoiceInteractionSession(context
   override fun onShow(args: Bundle?, showFlags: Int) {
     super.onShow(args, showFlags)
     Log.d(TAG, "Session onShow flags=$showFlags")
+    OverlayLatencyTracker.beginInvocation("assistant_session")
 
     val intent = Intent(context, OverlayActivity::class.java).apply {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

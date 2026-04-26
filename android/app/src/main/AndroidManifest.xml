@@ -84,7 +84,8 @@
         android:exported="true" />
 
     <!--
-      Foreground service that keeps the React Native runtime warm.
+      Foreground service that keeps the assistant process alive and preloads
+      Moonshine so assistant launches stay warm.
       foregroundServiceType=specialUse with the property below is the
       Android 14+ requirement for "this doesn't fit any existing FGS type".
     -->

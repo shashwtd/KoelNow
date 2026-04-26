@@ -14,7 +14,7 @@ import androidx.core.content.ContextCompat
  * to "assistant") triggers a session via [KoelInteractionSessionService].
  *
  * We also use [onReady] as a chance to ensure [WarmService] is running so
- * the React Native bridge stays primed.
+ * the process and Moonshine model stay warm.
  */
 class KoelVoiceInteractionService : VoiceInteractionService() {
 
