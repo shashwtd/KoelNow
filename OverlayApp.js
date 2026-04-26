@@ -4,6 +4,7 @@ import {
   Animated,
   BackHandler,
   Easing,
+  NativeEventEmitter,
   NativeModules,
   Pressable,
   StatusBar,
@@ -12,9 +13,9 @@ import {
   View,
 } from 'react-native';
 import { processTranscript } from './services/grok';
-import { startWhisperSession } from './services/whisperTranscriber';
 
 const { KoelBridge } = NativeModules;
+const events = new NativeEventEmitter(KoelBridge);
 
 // UI phase machine, layered on top of the native transcriber state.
 //   idle      – first paint or after dismiss prep
@@ -103,18 +104,29 @@ export default function OverlayApp() {
   const [sttState, setSttState] = React.useState('UNLOADED');
   const [phase, setPhase] = React.useState(PHASE.IDLE);
   const [partial, setPartial] = React.useState('');
+  const [finalLines, setFinalLines] = React.useState([]);
   const [reply, setReply] = React.useState('');
   const [actions, setActions] = React.useState([]);
   const [errorMsg, setErrorMsg] = React.useState('');
 
   const sessionRef = React.useRef(null);
+  const finalLinesRef = React.useRef([]);
+  const partialRef = React.useRef('');
   const transcriptRef = React.useRef('');
   const phaseRef = React.useRef(PHASE.IDLE);
   const sentRef = React.useRef(false);
   const dismissTimerRef = React.useRef(null);
+  const autoStopTimerRef = React.useRef(null);
+  const heardSpeechRef = React.useRef(false);
+  const stopAndSendRef = React.useRef(null);
 
   React.useEffect(() => {
-    transcriptRef.current = partial;
+    finalLinesRef.current = finalLines;
+    transcriptRef.current = [...finalLines, partial].join(' ').replace(/\s+/g, ' ').trim();
+  }, [finalLines, partial]);
+
+  React.useEffect(() => {
+    partialRef.current = partial;
   }, [partial]);
 
   React.useEffect(() => {
@@ -127,6 +139,24 @@ export default function OverlayApp() {
       dismissTimerRef.current = null;
     }
   }, []);
+
+  const clearAutoStopTimer = React.useCallback(() => {
+    if (autoStopTimerRef.current) {
+      clearTimeout(autoStopTimerRef.current);
+      autoStopTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoStop = React.useCallback(() => {
+    clearAutoStopTimer();
+    if (!heardSpeechRef.current) return;
+
+    autoStopTimerRef.current = setTimeout(() => {
+      if (phaseRef.current === PHASE.LISTENING && transcriptRef.current) {
+        stopAndSendRef.current?.();
+      }
+    }, 1400);
+  }, [clearAutoStopTimer]);
 
   const sendToGrok = React.useCallback(async (spokenText) => {
     if (sentRef.current) return;
@@ -155,6 +185,7 @@ export default function OverlayApp() {
   }, [clearDismissTimer]);
 
   const stopAndSend = React.useCallback(() => {
+    clearAutoStopTimer();
     setPhase(PHASE.THINKING);
     const session = sessionRef.current;
     sessionRef.current = null;
@@ -164,52 +195,106 @@ export default function OverlayApp() {
         const text = (finalText || transcriptRef.current || '').replace(/\s+/g, ' ').trim();
         if (text) {
           transcriptRef.current = text;
-          setPartial(text);
+          finalLinesRef.current = [text];
+          partialRef.current = '';
+          setFinalLines([text]);
+          setPartial('');
         }
         sendToGrok(text);
       })
       .catch((e) => {
-        setErrorMsg(e?.message || 'Failed to stop Whisper');
+        setErrorMsg(e?.message || 'Failed to stop Moonshine');
         setPhase(PHASE.ERROR);
       });
-  }, [sendToGrok]);
+  }, [clearAutoStopTimer, sendToGrok]);
 
-  const startListening = React.useCallback(async () => {
+  React.useEffect(() => {
+    stopAndSendRef.current = stopAndSend;
+  }, [stopAndSend]);
+
+  const startListening = React.useCallback(() => {
     clearDismissTimer();
+    clearAutoStopTimer();
     setReply('');
     setActions([]);
     setErrorMsg('');
+    setFinalLines([]);
     setPartial('');
+    finalLinesRef.current = [];
+    partialRef.current = '';
     transcriptRef.current = '';
+    heardSpeechRef.current = false;
     sentRef.current = false;
 
-    try {
-      setPhase(PHASE.LISTENING);
-      const session = await startWhisperSession({
-        onPartial: (text) => {
-          const cleaned = (text || '').replace(/\s+/g, ' ').trim();
-          transcriptRef.current = cleaned;
-          setPartial(cleaned);
-        },
-        onState: (nextState) => {
-          setSttState(nextState);
-          if (nextState === 'LISTENING') setPhase(PHASE.LISTENING);
-        },
-        onError: (message) => {
-          setErrorMsg(message || 'Whisper error');
-          if (phaseRef.current !== PHASE.THINKING && phaseRef.current !== PHASE.DONE) {
-            setPhase(PHASE.ERROR);
-          }
-        },
-      });
-      sessionRef.current = session;
-    } catch (e) {
-      setErrorMsg(e?.message || 'Failed to start Whisper');
+    setPhase(PHASE.LISTENING);
+    setSttState('LOADING');
+    KoelBridge?.retryStart?.().catch((e) => {
+      setErrorMsg(e?.message || 'Failed to start Moonshine');
       setPhase(PHASE.ERROR);
-    }
-  }, [clearDismissTimer]);
+    });
+
+    sessionRef.current = {
+      engine: 'moonshine',
+      stop: async () => {
+        await KoelBridge?.stopListening?.();
+        return transcriptRef.current;
+      },
+    };
+  }, [clearAutoStopTimer, clearDismissTimer]);
 
   React.useEffect(() => {
+    KoelBridge?.getTranscriberState?.()
+      .then((snap) => {
+        if (snap?.state) setSttState(snap.state);
+        if (snap?.partial) {
+          partialRef.current = snap.partial;
+          setPartial(snap.partial);
+        }
+      })
+      .catch(() => {});
+
+    const subs = [
+      events.addListener('onPartialTranscript', ({ text }) => {
+        if (phaseRef.current !== PHASE.LISTENING) return;
+        const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+        partialRef.current = cleaned;
+        setPartial(cleaned);
+        if (cleaned) {
+          heardSpeechRef.current = true;
+          transcriptRef.current = [...finalLinesRef.current, cleaned].join(' ').replace(/\s+/g, ' ').trim();
+          scheduleAutoStop();
+        }
+      }),
+      events.addListener('onLineCompleted', ({ text }) => {
+        if (phaseRef.current !== PHASE.LISTENING) return;
+        const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+        if (cleaned) {
+          heardSpeechRef.current = true;
+          setFinalLines((prev) => [...prev, cleaned]);
+          finalLinesRef.current = [...finalLinesRef.current, cleaned];
+        }
+        partialRef.current = '';
+        setPartial('');
+        transcriptRef.current = finalLinesRef.current.join(' ').replace(/\s+/g, ' ').trim();
+        scheduleAutoStop();
+      }),
+      events.addListener('onTranscriberState', ({ state }) => {
+        setSttState(state);
+        if (state === 'LISTENING' && phaseRef.current !== PHASE.THINKING && phaseRef.current !== PHASE.DONE) {
+          setPhase(PHASE.LISTENING);
+        }
+        if (state === 'NEEDS_PERMISSION') {
+          setErrorMsg('Microphone access needed');
+          setPhase(PHASE.ERROR);
+        }
+        if (state === 'ERROR') setPhase(PHASE.ERROR);
+      }),
+      events.addListener('onTranscriberError', ({ message }) => {
+        setErrorMsg(message || 'Moonshine error');
+        setPhase(PHASE.ERROR);
+      }),
+    ];
+
     startListening();
 
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -219,22 +304,26 @@ export default function OverlayApp() {
 
     return () => {
       clearDismissTimer();
+      clearAutoStopTimer();
+      subs.forEach((s) => s.remove());
       back.remove();
       sessionRef.current?.stop?.().catch(() => {});
       sessionRef.current = null;
       KoelBridge?.stopListening?.().catch(() => {});
     };
-  }, [clearDismissTimer, startListening]);
+  }, [clearAutoStopTimer, clearDismissTimer, scheduleAutoStop, startListening]);
 
   const handleMicPress = () => {
     if (phase === PHASE.LISTENING) {
       stopAndSend();
-    } else if (phase === PHASE.IDLE || phase === PHASE.ERROR || phase === PHASE.DONE) {
+    } else if (phase === PHASE.DONE) {
+      dismissOverlay();
+    } else if (phase === PHASE.IDLE || phase === PHASE.ERROR) {
       startListening();
     }
   };
 
-  const hasTranscript = partial.length > 0;
+  const hasTranscript = finalLines.length > 0 || partial.length > 0;
 
   let mainContent;
   if (phase === PHASE.DONE && reply) {
@@ -262,12 +351,19 @@ export default function OverlayApp() {
     );
   } else if (hasTranscript) {
     mainContent = (
-      <Text style={styles.transcript}>{partial}</Text>
+      <Text style={styles.transcript}>
+        {finalLines.map((line, i) => (
+          <Text key={`f-${i}`} style={styles.finalText}>
+            {line + ' '}
+          </Text>
+        ))}
+        {partial ? <Text style={styles.partialText}>{partial}</Text> : null}
+      </Text>
     );
   } else {
     let placeholder;
     if (phase === PHASE.THINKING) placeholder = 'Thinking\u2026';
-    else if (sttState === 'UNLOADED' || sttState === 'LOADING_MODEL') placeholder = 'Loading Whisper\u2026';
+    else if (sttState === 'UNLOADED' || sttState === 'LOADING') placeholder = 'Loading Moonshine\u2026';
     else if (phase === PHASE.LISTENING) placeholder = 'Go ahead, I\u2019m listening\u2026';
     else placeholder = 'Tap the mic to talk.';
     mainContent = <Text style={styles.placeholder}>{placeholder}</Text>;
@@ -278,7 +374,7 @@ export default function OverlayApp() {
     if (phase === PHASE.DONE) return 'DONE';
     if (phase === PHASE.ERROR) return 'ERROR';
     if (phase === PHASE.LISTENING) return 'LISTENING';
-    if (sttState === 'LOADING_MODEL' || sttState === 'UNLOADED') return 'WHISPER';
+    if (sttState === 'LOADING' || sttState === 'UNLOADED') return 'MOONSHINE';
     return 'READY';
   })();
 
@@ -324,7 +420,7 @@ function fallbackReplyForActions(actions) {
     case 'set_reminder':
       return `Reminder set for ${formatClockTime(first.args?.hour, first.args?.minute)}.`;
     case 'open_clock_app':
-      return 'Opening Clock.';
+      return 'Opened Clock to manage alarms.';
     default:
       return 'Done.';
   }
@@ -349,7 +445,7 @@ function formatAction({ name, args = {}, result }) {
       return `\uD83D\uDD14 Reminder ${t} — ${args.title || ''}`;
     }
     case 'open_clock_app':
-      return '\u29D6 Opened clock';
+      return '\u29D6 Manage alarms in Clock';
     default:
       return `\u2713 ${name}`;
   }
@@ -405,8 +501,8 @@ const styles = StyleSheet.create({
     shadowRadius: 30,
     shadowOffset: { width: 0, height: 8 },
     elevation: 24,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
   },
   transcriptArea: {
     flex: 1,

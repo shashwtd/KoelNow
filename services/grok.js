@@ -98,7 +98,7 @@ const TOOLS = [
     function: {
       name: 'open_clock_app',
       description:
-        'Open the system clock / alarms app. Use only if the user explicitly asks to see all alarms/timers.',
+        'Open the system clock / alarms app so the user can view, edit, delete, cancel, or manage existing alarms and timers. Android does not expose a reliable public API for third-party apps to list/delete another clock app’s saved alarms directly, so use this tool for view/delete/manage requests.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -120,14 +120,15 @@ function buildSystemPrompt() {
     `You are Koel, a fast, friendly Android voice assistant.`,
     `Right now it is ${dayName}, ${dateStr}, ${timeStr} (user's local time).`,
     ``,
-    `When the user asks for an alarm, timer, or reminder, ALWAYS call the appropriate tool. Do not ask follow-up questions if you can make a reasonable assumption.`,
+    `When the user asks to create an alarm, timer, or reminder, ALWAYS call the appropriate tool. Do not ask follow-up questions if you can make a reasonable assumption.`,
+    `When the user asks to view alarms/timers, delete/cancel an existing alarm/timer, or manage clock items, call open_clock_app. Android does not let us reliably list/delete saved alarms from another clock app directly yet, so say you opened Clock for them to manage it.`,
     `Defaults:`,
     `- "in N minutes/hours" → set_timer with seconds = N * 60 / 3600.`,
     `- "wake me up at 7" → set_alarm at 07:00 (assume morning unless context says otherwise).`,
     `- "remind me to X at 9pm" → set_reminder at 21:00.`,
     `- "every weekday" → days = MON..FRI.`,
     ``,
-    `After calling a tool, write ONE short confirmation sentence (max ~12 words) for the user, e.g. "Alarm set for 7 AM." or "30-minute timer started."`,
+    `After calling a tool, write ONE short confirmation sentence (max ~12 words) for the user, e.g. "Alarm set for 7 AM.", "30-minute timer started.", or "Opened Clock to manage alarms."`,
     `If the request is ambiguous or not actionable with the available tools, just answer briefly in plain text.`,
   ].join('\n');
 }
