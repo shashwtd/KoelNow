@@ -1,8 +1,11 @@
+import { AppRegistry } from 'react-native';
 import { registerRootComponent } from 'expo';
 
 import App from './App';
+import OverlayApp from './OverlayApp';
 
-// registerRootComponent calls AppRegistry.registerComponent('main', () => App);
-// It also ensures that whether you load the app in Expo Go or in a native build,
-// the environment is set up appropriately
+// Main app launched from the launcher icon (MainActivity).
 registerRootComponent(App);
+
+// Overlay launched by OverlayActivity when the user invokes the assistant.
+AppRegistry.registerComponent('KoelOverlay', () => OverlayApp);

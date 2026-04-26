@@ -5,4 +5,31 @@
   <style name="Theme.App.SplashScreen" parent="AppTheme">
     <item name="android:windowBackground">@drawable/splashscreen_logo</item>
   </style>
+
+  <!-- Window animation pair used by the overlay. -->
+  <style name="Animation.Koel.Overlay" parent="@android:style/Animation.Activity">
+    <item name="android:activityOpenEnterAnimation">@anim/slide_up</item>
+    <item name="android:activityOpenExitAnimation">@null</item>
+    <item name="android:activityCloseEnterAnimation">@null</item>
+    <item name="android:activityCloseExitAnimation">@anim/slide_down</item>
+  </style>
+
+  <!--
+    Translucent theme for OverlayActivity. The window itself is transparent
+    so whatever the user was looking at remains visible underneath; the
+    React Native UI provides its own backdrop and card.
+  -->
+  <style name="Theme.Koel.Overlay" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+    <item name="android:windowContentOverlay">@null</item>
+    <item name="android:windowNoTitle">true</item>
+    <item name="android:windowFullscreen">false</item>
+    <item name="android:windowAnimationStyle">@style/Animation.Koel.Overlay</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
+  </style>
 </resources>

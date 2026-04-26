@@ -1,13 +1,23 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
   <uses-permission android:name="android.permission.INTERNET"/>
-  <!-- OPTIONAL PERMISSIONS, REMOVE WHATEVER YOU DO NOT NEED -->
+
+  <!-- Assistant + voice -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+
+  <!-- Background warm service -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+  <!-- Existing optional permissions kept for now -->
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
   <uses-permission android:name="android.permission.VIBRATE"/>
-  <!-- These require runtime permissions on M -->
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-  <!-- END OPTIONAL PERMISSIONS -->
 
   <queries>
     <!-- Support checking for http(s) links via the Linking API -->
@@ -19,11 +29,77 @@
   </queries>
 
   <application android:name=".MainApplication" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:theme="@style/AppTheme" android:supportsRtl="true">
+
     <activity android:name=".MainActivity" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.App.SplashScreen" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+
+    <!--
+      Translucent overlay activity launched by KoelInteractionSession.
+      excludeFromRecents keeps it out of the task switcher; noHistory means
+      it never lingers; singleTask + clearTaskOnLaunch ensure each
+      invocation starts fresh.
+    -->
+    <activity
+        android:name=".OverlayActivity"
+        android:theme="@style/Theme.Koel.Overlay"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|density"
+        android:launchMode="singleTask"
+        android:excludeFromRecents="true"
+        android:noHistory="false"
+        android:showWhenLocked="true"
+        android:turnScreenOn="true"
+        android:windowSoftInputMode="adjustResize|stateVisible"
+        android:exported="false" />
+
+    <!--
+      Registers Koel Now as a system digital assistant. The
+      BIND_VOICE_INTERACTION permission is granted by the system once the
+      user picks Koel Now in Settings -> Default apps -> Digital assistant.
+    -->
+    <service
+        android:name=".KoelVoiceInteractionService"
+        android:permission="android.permission.BIND_VOICE_INTERACTION"
+        android:exported="true">
+      <meta-data
+          android:name="android.voice_interaction"
+          android:resource="@xml/interaction_service" />
+      <intent-filter>
+        <action android:name="android.service.voice.VoiceInteractionService" />
+      </intent-filter>
+    </service>
+
+    <!-- Spawns a session per assistant invocation. -->
+    <service
+        android:name=".KoelInteractionSessionService"
+        android:permission="android.permission.BIND_VOICE_INTERACTION"
+        android:exported="true" />
+
+    <!--
+      Foreground service that keeps the React Native runtime warm.
+      foregroundServiceType=specialUse with the property below is the
+      Android 14+ requirement for "this doesn't fit any existing FGS type".
+    -->
+    <service
+        android:name=".WarmService"
+        android:foregroundServiceType="specialUse"
+        android:exported="false">
+      <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="koel_assistant_warm_keepalive" />
+    </service>
+
+    <receiver
+        android:name=".BootReceiver"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+      </intent-filter>
+    </receiver>
+
   </application>
 </manifest>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Metadata referenced from AndroidManifest.xml on KoelVoiceInteractionService.
+  Tells the system about Koel Now's assistant capabilities. The two service
+  attributes must match the fully-qualified names of the Kotlin classes.
+
+  - supportsAssist: enables onShow / onHandleAssist (lets us read the host
+    app's screen contents, which we'll use later for context-aware features).
+  - supportsLaunchVoiceAssistFromKeyguard: lets the user invoke us from the
+    lock screen.
+  - supportsLocalInteraction: enables headless interactions if we add them.
+-->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.koelnow.KoelInteractionSessionService"
+    android:recognitionService="com.koelnow.KoelInteractionSessionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

@@ -12,7 +12,7 @@ export default function App() {
         color: '#4c7356',
         letterSpacing: -2,
       }}>
-        Welcome Back!
+        Koel Now
       </Text>
       <StatusBar style="auto" />
     </View>
