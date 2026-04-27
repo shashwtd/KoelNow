@@ -32,7 +32,7 @@ import androidx.core.content.ContextCompat
  * Translucent native activity that hosts the assistant overlay UI.
  *
  * The hot path stays inside Android/Kotlin: render the card immediately,
- * subscribe directly to Moonshine updates, and only use React Native for the
+ * subscribe directly to Android STT updates, and only use React Native for the
  * normal launcher app.
  */
 class OverlayActivity : AppCompatActivity(), NativeOverlayController.Host {
@@ -89,7 +89,7 @@ class OverlayActivity : AppCompatActivity(), NativeOverlayController.Host {
       }
     })
 
-    TranscriberManager.ensureLoadedAsync(applicationContext)
+    SttEngineManager.ensureLoadedAsync(applicationContext)
     autoStart()
   }
 
@@ -103,19 +103,19 @@ class OverlayActivity : AppCompatActivity(), NativeOverlayController.Host {
     super.onStop()
     if (isFinishing) return
     Log.d(TAG, "onStop: releasing mic (overlay no longer visible)")
-    TranscriberManager.stop()
+    SttEngineManager.stop()
   }
 
   override fun onDestroy() {
     Log.d(TAG, "onDestroy")
     pulseAnimator?.cancel()
     controller.detach()
-    TranscriberManager.stop()
+    SttEngineManager.stop()
     super.onDestroy()
   }
 
   override fun finish() {
-    TranscriberManager.stop()
+    SttEngineManager.stop()
     super.finish()
     @Suppress("DEPRECATION")
     overridePendingTransition(0, R.anim.slide_down)
@@ -273,8 +273,8 @@ class OverlayActivity : AppCompatActivity(), NativeOverlayController.Host {
       else -> {
         val placeholder = when {
           state.phase == OverlayPhase.THINKING -> "Thinking..."
-          state.sttState == TranscriberManager.State.UNLOADED ||
-            state.sttState == TranscriberManager.State.LOADING -> "Loading Moonshine..."
+          state.sttState == SttEngineManager.State.UNLOADED ||
+            state.sttState == SttEngineManager.State.LOADING -> "Loading Android STT..."
           state.phase == OverlayPhase.LISTENING -> "Go ahead, I'm listening..."
           else -> "Tap the mic to talk."
         }
@@ -309,8 +309,8 @@ class OverlayActivity : AppCompatActivity(), NativeOverlayController.Host {
       state.phase == OverlayPhase.DONE -> "DONE"
       state.phase == OverlayPhase.ERROR -> "ERROR"
       state.phase == OverlayPhase.LISTENING -> "LISTENING"
-      state.sttState == TranscriberManager.State.LOADING ||
-        state.sttState == TranscriberManager.State.UNLOADED -> "MOONSHINE"
+      state.sttState == SttEngineManager.State.LOADING ||
+        state.sttState == SttEngineManager.State.UNLOADED -> "ANDROID_STT"
       else -> "READY"
     }
 

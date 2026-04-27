@@ -6,13 +6,6 @@
   <!-- Assistant + voice -->
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 
-  <!-- Background warm service -->
-  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
-  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-  <uses-permission android:name="android.permission.WAKE_LOCK"/>
-  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-
   <!-- Clock features (alarms, timers, reminders) -->
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
   <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
@@ -30,6 +23,9 @@
       <action android:name="android.intent.action.VIEW" />
       <category android:name="android.intent.category.BROWSABLE" />
       <data android:scheme="https" />
+    </intent>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
     </intent>
   </queries>
 
@@ -82,30 +78,6 @@
         android:name=".KoelInteractionSessionService"
         android:permission="android.permission.BIND_VOICE_INTERACTION"
         android:exported="true" />
-
-    <!--
-      Foreground service that keeps the assistant process alive and preloads
-      Moonshine so assistant launches stay warm.
-      foregroundServiceType=specialUse with the property below is the
-      Android 14+ requirement for "this doesn't fit any existing FGS type".
-    -->
-    <service
-        android:name=".WarmService"
-        android:foregroundServiceType="specialUse"
-        android:exported="false">
-      <property
-          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-          android:value="koel_assistant_warm_keepalive" />
-    </service>
-
-    <receiver
-        android:name=".BootReceiver"
-        android:exported="true">
-      <intent-filter>
-        <action android:name="android.intent.action.BOOT_COMPLETED" />
-        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-      </intent-filter>
-    </receiver>
 
   </application>
 </manifest>

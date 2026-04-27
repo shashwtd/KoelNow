@@ -28,30 +28,30 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 class KoelBridgeModule(reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
-  private val transcriberListener = TranscriberManager.Listener { update ->
+  private val transcriberListener = SttEngineManager.Listener { update ->
     when (update) {
-      is TranscriberManager.Update.Partial ->
+      is SttEngineManager.Update.Partial ->
         emit("onPartialTranscript", Arguments.createMap().apply { putString("text", update.text) })
 
-      is TranscriberManager.Update.LineCompleted ->
+      is SttEngineManager.Update.LineCompleted ->
         emit("onLineCompleted", Arguments.createMap().apply { putString("text", update.text) })
 
-      is TranscriberManager.Update.StateChanged ->
+      is SttEngineManager.Update.StateChanged ->
         emit("onTranscriberState", Arguments.createMap().apply { putString("state", update.state.name) })
 
-      is TranscriberManager.Update.Error ->
+      is SttEngineManager.Update.Error ->
         emit("onTranscriberError", Arguments.createMap().apply { putString("message", update.message) })
     }
   }
 
   init {
-    TranscriberManager.addListener(transcriberListener)
+    SttEngineManager.addListener(transcriberListener)
   }
 
   override fun getName(): String = NAME
 
   override fun invalidate() {
-    TranscriberManager.removeListener(transcriberListener)
+    SttEngineManager.removeListener(transcriberListener)
     super.invalidate()
   }
 
@@ -100,17 +100,39 @@ class KoelBridgeModule(reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun stopListening(promise: Promise) {
-    TranscriberManager.stop()
+    SttEngineManager.stop()
     promise.resolve(null)
   }
 
   @ReactMethod
   fun getTranscriberState(promise: Promise) {
     val map = Arguments.createMap().apply {
-      putString("state", TranscriberManager.state.name)
-      putString("partial", TranscriberManager.currentPartial)
+      putString("state", SttEngineManager.state.name)
+      putString("partial", SttEngineManager.currentPartial)
+      putString("engine", "android")
     }
     promise.resolve(map)
+  }
+
+  @ReactMethod
+  fun getSttEngine(promise: Promise) {
+    promise.resolve("android")
+  }
+
+  @ReactMethod
+  fun getAvailableSttEngines(promise: Promise) {
+    val arr = Arguments.createArray()
+    arr.pushString("android")
+    promise.resolve(arr)
+  }
+
+  @ReactMethod
+  fun setSttEngine(engine: String, promise: Promise) {
+    if (engine.equals("android", ignoreCase = true)) {
+      promise.resolve("android")
+    } else {
+      promise.reject("E_STT_ENGINE", "Only Android STT is supported in this build")
+    }
   }
 
   // --- Clock features ---

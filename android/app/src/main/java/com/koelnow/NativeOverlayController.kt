@@ -16,7 +16,7 @@ enum class OverlayPhase {
 
 data class OverlayUiState(
   val phase: OverlayPhase = OverlayPhase.IDLE,
-  val sttState: TranscriberManager.State = TranscriberManager.State.UNLOADED,
+  val sttState: SttEngineManager.State = SttEngineManager.State.UNLOADED,
   val finalLines: List<String> = emptyList(),
   val partial: String = "",
   val reply: String = "",
@@ -47,18 +47,13 @@ class NativeOverlayController(
   private var heardSpeech = false
   private var isDetached = false
   private var firstPartialLogged = false
-
-  private val autoStopRunnable = Runnable {
-    if (uiState.phase == OverlayPhase.LISTENING && buildTranscript().isNotBlank()) {
-      stopAndSend()
-    }
-  }
+  private var waitingForFinalResult = false
 
   private val autoDismissRunnable = Runnable {
     host.dismissOverlay()
   }
 
-  private val transcriberListener = TranscriberManager.Listener { update ->
+  private val transcriberListener = SttEngineManager.Listener { update ->
     mainHandler.post {
       if (isDetached) return@post
       handleTranscriberUpdate(update)
@@ -67,14 +62,14 @@ class NativeOverlayController(
 
   fun attach() {
     isDetached = false
-    TranscriberManager.addListener(transcriberListener)
+    SttEngineManager.addListener(transcriberListener)
     syncTranscriberSnapshot()
   }
 
   fun detach() {
     isDetached = true
     clearTimers()
-    TranscriberManager.removeListener(transcriberListener)
+    SttEngineManager.removeListener(transcriberListener)
     workExecutor.shutdownNow()
   }
 
@@ -84,9 +79,10 @@ class NativeOverlayController(
     heardSpeech = false
     pendingAutoStart = true
     firstPartialLogged = false
+    waitingForFinalResult = false
     uiState = OverlayUiState(
       phase = OverlayPhase.LISTENING,
-      sttState = TranscriberManager.state
+      sttState = SttEngineManager.state
     )
     render()
 
@@ -95,55 +91,76 @@ class NativeOverlayController(
       return
     }
 
-    TranscriberManager.onMicPermissionGranted()
+    SttEngineManager.onMicPermissionGranted()
     ensureListening()
   }
 
   fun onMicPermissionResult(granted: Boolean) {
     if (!granted) {
       pendingAutoStart = false
-      TranscriberManager.markPermissionDenied()
+      SttEngineManager.markPermissionDenied()
       uiState = uiState.copy(
         phase = OverlayPhase.ERROR,
-        sttState = TranscriberManager.State.NEEDS_PERMISSION,
+        sttState = SttEngineManager.State.NEEDS_PERMISSION,
         errorMessage = "Microphone access needed"
       )
       render()
       return
     }
 
-    TranscriberManager.onMicPermissionGranted()
+    SttEngineManager.onMicPermissionGranted()
     ensureListening()
   }
 
   fun onMicButtonPressed() {
     when (uiState.phase) {
-      OverlayPhase.LISTENING -> stopAndSend()
+      OverlayPhase.LISTENING -> requestFinalResult()
       OverlayPhase.DONE -> host.dismissOverlay()
       OverlayPhase.IDLE, OverlayPhase.ERROR -> startOverlaySession()
       OverlayPhase.THINKING -> Unit
     }
   }
 
+  private fun requestFinalResult() {
+    clearTimers()
+    waitingForFinalResult = true
+    SttEngineManager.stop()
+    mainHandler.postDelayed({
+      if (!waitingForFinalResult || uiState.phase != OverlayPhase.LISTENING) return@postDelayed
+      waitingForFinalResult = false
+      val transcript = buildTranscript()
+      if (transcript.isNotBlank()) {
+        stopAndSend()
+      } else {
+        uiState = uiState.copy(
+          phase = OverlayPhase.IDLE,
+          partial = "",
+          finalLines = emptyList()
+        )
+        render()
+      }
+    }, FINAL_RESULT_WAIT_MS)
+  }
+
   private fun ensureListening() {
-    when (TranscriberManager.state) {
-      TranscriberManager.State.READY -> startTranscriberNow()
-      TranscriberManager.State.LISTENING -> {
-        TranscriberManager.stop()
+    when (SttEngineManager.state) {
+      SttEngineManager.State.READY -> startTranscriberNow()
+      SttEngineManager.State.LISTENING -> {
+        SttEngineManager.stop()
         startTranscriberNow()
       }
 
-      TranscriberManager.State.LOADING -> {
+      SttEngineManager.State.LOADING -> {
         // Wait for READY.
       }
 
-      TranscriberManager.State.UNLOADED,
-      TranscriberManager.State.ERROR -> TranscriberManager.ensureLoadedAsync(appContext)
+      SttEngineManager.State.UNLOADED,
+      SttEngineManager.State.ERROR -> SttEngineManager.ensureLoadedAsync(appContext)
 
-      TranscriberManager.State.NEEDS_PERMISSION -> {
+      SttEngineManager.State.NEEDS_PERMISSION -> {
         if (host.hasMicPermission()) {
-          TranscriberManager.onMicPermissionGranted()
-          TranscriberManager.ensureLoadedAsync(appContext)
+          SttEngineManager.onMicPermissionGranted()
+          SttEngineManager.ensureLoadedAsync(appContext)
         } else {
           host.requestMicPermission()
         }
@@ -154,18 +171,19 @@ class NativeOverlayController(
   private fun startTranscriberNow() {
     if (!pendingAutoStart) return
     pendingAutoStart = false
-    val started = TranscriberManager.start()
+    val started = SttEngineManager.start()
     if (!started) {
       pendingAutoStart = true
-      TranscriberManager.ensureLoadedAsync(appContext)
+      SttEngineManager.ensureLoadedAsync(appContext)
     }
   }
 
   private fun stopAndSend() {
+    waitingForFinalResult = false
     clearTimers()
     val transcript = buildTranscript().normalizeTranscript()
     if (transcript.isBlank()) {
-      TranscriberManager.stop()
+      SttEngineManager.stop()
       uiState = uiState.copy(
         phase = OverlayPhase.IDLE,
         partial = "",
@@ -189,7 +207,7 @@ class NativeOverlayController(
     finalLines = mutableListOf(transcript)
     render()
 
-    TranscriberManager.stop()
+    SttEngineManager.stop()
     OverlayLatencyTracker.mark("grok_request_start")
 
     workExecutor.execute {
@@ -223,9 +241,9 @@ class NativeOverlayController(
     }
   }
 
-  private fun handleTranscriberUpdate(update: TranscriberManager.Update) {
+  private fun handleTranscriberUpdate(update: SttEngineManager.Update) {
     when (update) {
-      is TranscriberManager.Update.Partial -> {
+      is SttEngineManager.Update.Partial -> {
         if (uiState.phase != OverlayPhase.LISTENING) return
         val cleaned = update.text.normalizeTranscript()
         uiState = uiState.copy(partial = cleaned)
@@ -236,11 +254,10 @@ class NativeOverlayController(
             firstPartialLogged = true
             OverlayLatencyTracker.mark("first_partial_transcript")
           }
-          scheduleAutoStop()
         }
       }
 
-      is TranscriberManager.Update.LineCompleted -> {
+      is SttEngineManager.Update.LineCompleted -> {
         if (uiState.phase != OverlayPhase.LISTENING) return
         val cleaned = update.text.normalizeTranscript()
         if (cleaned.isNotEmpty()) {
@@ -252,13 +269,13 @@ class NativeOverlayController(
           partial = ""
         )
         render()
-        scheduleAutoStop()
+        stopAndSend()
       }
 
-      is TranscriberManager.Update.StateChanged -> {
+      is SttEngineManager.Update.StateChanged -> {
         uiState = uiState.copy(sttState = update.state)
         when (update.state) {
-          TranscriberManager.State.READY -> {
+          SttEngineManager.State.READY -> {
             if (pendingAutoStart && host.hasMicPermission()) {
               startTranscriberNow()
             } else {
@@ -266,7 +283,7 @@ class NativeOverlayController(
             }
           }
 
-          TranscriberManager.State.LISTENING -> {
+          SttEngineManager.State.LISTENING -> {
             OverlayLatencyTracker.mark("transcriber_listening")
             if (uiState.phase != OverlayPhase.THINKING && uiState.phase != OverlayPhase.DONE) {
               uiState = uiState.copy(phase = OverlayPhase.LISTENING)
@@ -274,7 +291,7 @@ class NativeOverlayController(
             render()
           }
 
-          TranscriberManager.State.NEEDS_PERMISSION -> {
+          SttEngineManager.State.NEEDS_PERMISSION -> {
             uiState = uiState.copy(
               phase = OverlayPhase.ERROR,
               errorMessage = "Microphone access needed"
@@ -282,20 +299,21 @@ class NativeOverlayController(
             render()
           }
 
-          TranscriberManager.State.ERROR -> {
+          SttEngineManager.State.ERROR -> {
             uiState = uiState.copy(
               phase = OverlayPhase.ERROR,
-              errorMessage = if (uiState.errorMessage.isNotBlank()) uiState.errorMessage else "Moonshine error"
+              errorMessage = if (uiState.errorMessage.isNotBlank()) uiState.errorMessage else "Android STT error"
             )
             render()
           }
 
-          TranscriberManager.State.UNLOADED,
-          TranscriberManager.State.LOADING -> render()
+          SttEngineManager.State.UNLOADED,
+          SttEngineManager.State.LOADING -> render()
         }
       }
 
-      is TranscriberManager.Update.Error -> {
+      is SttEngineManager.Update.Error -> {
+        waitingForFinalResult = false
         uiState = uiState.copy(
           phase = OverlayPhase.ERROR,
           errorMessage = update.message
@@ -307,20 +325,13 @@ class NativeOverlayController(
 
   private fun syncTranscriberSnapshot() {
     uiState = uiState.copy(
-      sttState = TranscriberManager.state,
-      partial = TranscriberManager.currentPartial
+      sttState = SttEngineManager.state,
+      partial = SttEngineManager.currentPartial
     )
     render()
   }
 
-  private fun scheduleAutoStop() {
-    mainHandler.removeCallbacks(autoStopRunnable)
-    if (!heardSpeech) return
-    mainHandler.postDelayed(autoStopRunnable, AUTO_STOP_MS)
-  }
-
   private fun clearTimers() {
-    mainHandler.removeCallbacks(autoStopRunnable)
     mainHandler.removeCallbacks(autoDismissRunnable)
   }
 
@@ -372,7 +383,7 @@ class NativeOverlayController(
     replace("\\s+".toRegex(), " ").trim()
 
   companion object {
-    private const val AUTO_STOP_MS = 1_400L
+    private const val FINAL_RESULT_WAIT_MS = 2_200L
     private const val AUTO_DISMISS_MS = 4_800L
   }
 }
